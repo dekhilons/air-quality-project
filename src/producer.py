@@ -10,7 +10,7 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
 
 import requests
-from kafka import KafkaProducer
+from confluent_kafka import Producer
 
 TOPIC = "air_quality"
 API_URL = "https://api.openaq.org/v3"
@@ -39,7 +39,8 @@ args = parser.parse_args()
 
 random.seed(args.seed)
 bootstrap_servers = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
-producer = KafkaProducer(bootstrap_servers=bootstrap_servers)
+producer = Producer({"bootstrap.servers": bootstrap_servers, "client.id": "air-quality-producer"})
+producer.list_topics(TOPIC, timeout=10)
 print("Kafka:", bootstrap_servers, "topic:", TOPIC)
 
 per_parameter = Counter()
@@ -54,10 +55,21 @@ def to_time(text):
     return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
 
 
+def delivery_report(err, msg):
+    if err is not None:
+        print("Delivery failed for key", msg.key(), ":", err)
+
+
 def publish(message, value=None):
     if value is None:
         value = json.dumps(message).encode("utf-8")
-    producer.send(TOPIC, key=str(message["location_id"]).encode("utf-8"), value=value)
+    while True:
+        try:
+            producer.produce(TOPIC, key=str(message["location_id"]), value=value, callback=delivery_report)
+            break
+        except BufferError:
+            producer.poll(1)
+    producer.poll(0)
     per_parameter[message["parameter"]] += 1
     if message["datetime"]:
         if not event_period:
@@ -288,7 +300,6 @@ try:
 except KeyboardInterrupt:
     print("Stopped with Ctrl+C")
 producer.flush()
-producer.close()
 
 print("=" * 60)
 print("Mode:", args.mode if not args.from_file else "live (from file)")
