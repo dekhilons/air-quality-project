@@ -31,7 +31,7 @@ os.environ["SPARK_LOCAL_IP"] = "127.0.0.1"
 spark = SparkSession.builder \
     .appName("AirQualityStreaming") \
     .master("local[*]") \
-    .config("spark.driver.memory", "4g") \
+    .config("spark.driver.memory", "2g") \
     .config("spark.sql.session.timeZone", "UTC") \
     .config("spark.sql.redaction.string.regex", "file:/\\S*/data") \
     .config("spark.sql.shuffle.partitions", "4") \
