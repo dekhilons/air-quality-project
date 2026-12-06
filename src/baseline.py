@@ -15,9 +15,11 @@ spark.sparkContext.setLogLevel("ERROR")
 PROCESSED = "data/processed"
 BASELINE = "baseline"
 POLLUTANTS = ["no2", "pm10", "pm25"]
-YEARS = [2019, 2023, 2025]  # well covered years, as in analysis.ipynb
+# Every autumn of Part 1 except 2020 (second lockdown from 30 October 2020).
+# Using all years gives a baseline to sites created in 2024 and later, which have only one or two autumns.
+YEARS = [2018, 2019, 2021, 2022, 2023, 2024, 2025]
 MONTHS = [10, 11]           # same season as the stream
-MIN_VALUES = 100            # minimum number of past values behind a percentile
+MIN_VALUES = 60        
 
 stations = spark.read.parquet(PROCESSED + "/stations_clean") \
     .select("location_id", "site_id", "station", "region")

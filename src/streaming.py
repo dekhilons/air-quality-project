@@ -18,6 +18,8 @@ parser.add_argument("--slide", default="1 hour")
 parser.add_argument("--min-high-hours", type=int, default=4, help="high hours needed for an episode")
 parser.add_argument("--output", default="output")
 parser.add_argument("--once", action="store_true", help="process what is in Kafka, then stop")
+parser.add_argument("--max-per-batch", type=int, default=0,
+                    help="most Kafka messages per micro-batch (0 = no limit); about 250 = one hour of data")
 args = parser.parse_args()
 
 spark = SparkSession.builder \
@@ -55,8 +57,10 @@ raw = spark.readStream \
     .format("kafka") \
     .option("kafka.bootstrap.servers", args.bootstrap) \
     .option("subscribe", args.topic) \
-    .option("startingOffsets", "earliest") \
-    .load() \
+    .option("startingOffsets", "earliest")
+if args.max_per_batch:
+    raw = raw.option("maxOffsetsPerTrigger", args.max_per_batch)
+raw = raw.load() \
     .select(F.col("value").cast("string").alias("payload"))
 
 parsed = raw \

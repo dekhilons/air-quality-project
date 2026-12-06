@@ -1,6 +1,6 @@
 data/raw/
 data/processed/
-output/
+output*/
 
 # Python
 __pycache__/
