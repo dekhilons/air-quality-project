@@ -81,3 +81,77 @@ One thing to know: `ingestion.py` sets its Spark driver memory *inside* the scri
 | Join | `src/join.ipynb` | Joins pollution, weather and stations | Mac/Linux: native Jupyter &middot; Windows: Docker Jupyter |
 | Analysis | `src/analysis.ipynb` | Spark SQL analysis and figures | Mac/Linux: native Jupyter &middot; Windows: Docker Jupyter |
 
+
+
+## Part 2 - Velocity (Structured Streaming)
+
+**Sub-question:** Which stations and regions have pollution episodes in autumn 2026, compared with their own history?
+
+An hour is high when it is above the 90th percentile of the same site, pollutant and local hour in past autumns (2018-2025, without 2020). An episode is at least 4 high hours in 6 hours.
+
+### Data
+
+The OpenAQ API has no data after 23 November 2026, so we replay the OpenAQ archive from 13 October to 23 November 2026, right after the Part 1 period. The first 3 days are in the repository (`sample/events_sample.csv`), as well as the two tables built from Part 1 (`baseline/`). Arrival times are simulated by the producer (0 to 60 minutes after the event).
+
+### How to run
+
+Requirements: Docker Desktop, and Python 3.12 with `pip install -r requirements.txt`.
+
+```bash
+# 1. Kafka and the topic
+docker compose up -d kafka kafka-init
+
+# 2. The streaming job (Spark UI: http://localhost:4040)
+docker compose up streaming
+
+# 3. In another terminal: replay the 3-day sample
+python src/producer.py
+```
+
+To replay the full 6 weeks:
+
+```bash
+python scripts/download_replay.py
+python src/producer.py --file data/raw/replay/events.csv --seconds-per-hour 1
+```
+
+Useful producer options: `--seconds-per-hour` (speed), `--late 0.05`, `--duplicates 0.02` and `--malformed 0.01` (inject errors). Live mode (`--mode live`) polls the OpenAQ API and needs `OPENAQ_API_KEY`.
+
+Results are written to `output/`. Delete it before a new run, because the checkpoints remember what was already read.
+
+### Analysis
+
+```bash
+python scripts/download_weather.py --start-date 2026-10-12 --end-date 2026-11-23 --out-dir data/raw/weather_replay
+docker compose up jupyter
+```
+
+Then run `src/streaming_analysis.ipynb` at http://localhost:8888/lab. Stop the streaming job first, both need memory.
+
+### Experiments
+
+Each one uses its own topic and output folder. `STREAM` stands for `docker compose run --rm streaming spark-submit --driver-memory 4g --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0 src/streaming.py`.
+
+```bash
+# Watermark: same late events, three thresholds
+python src/producer.py --topic late-test --seconds-per-hour 0.01 --late 0.05
+STREAM --topic late-test --once --max-per-batch 250 --watermark "1 hour" --output output_wm1h
+# then "2 hours" -> output_wm2h and "6 hours" -> output_wm6h
+
+# Restart: one run without stopping, one stopped with Ctrl+C and restarted
+python src/producer.py --topic restart-test --seconds-per-hour 0.01
+STREAM --topic restart-test --once --max-per-batch 250 --output output_reference
+STREAM --topic restart-test --max-per-batch 250 --output output_restart
+docker compose run --rm --no-deps streaming spark-submit src/compare_runs.py output_restart output_reference
+```
+
+### Files
+
+| File | Role |
+|---|---|
+| `scripts/download_replay.py` | Downloads the replay period and the sample |
+| `src/baseline.py` | Builds `baseline/` from the Part 1 tables |
+| `src/producer.py` | Sends the events to Kafka (replay or live) |
+| `src/streaming.py` | Cleans the stream, detects high hours and episode windows |
+| `src/compare_runs.py` | Compares two runs (restart experiment) |
+| `src/streaming_analysis.ipynb` | Analysis and figures (`figures/part2_*`) |
