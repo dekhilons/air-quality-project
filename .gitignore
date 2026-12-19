@@ -12,3 +12,9 @@ venv/
 .env
 
 .DS_Store
+
+.ipynb_checkpoints/
+data/stream_output*/
+data/stream_sample/
+spark-warehouse/
+java_opts.txt

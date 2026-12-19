@@ -59,3 +59,10 @@ services:
         condition: service_completed_successfully
     command: spark-submit --driver-memory 4g --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0 src/streaming.py
 
+  graph:
+    image: jupyter/pyspark-notebook:spark-3.5.0
+    working_dir: /home/jovyan/work
+    volumes:
+      - .:/home/jovyan/work
+    entrypoint: ["spark-submit", "--driver-memory", "4g", "--packages", "graphframes:graphframes:0.8.3-spark3.5-s_2.12", "--repositories", "https://repos.spark-packages.org"]
+
