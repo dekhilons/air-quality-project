@@ -108,16 +108,33 @@ docker compose up streaming
 python src/producer.py
 ```
 
-To replay the full 6 weeks:
-
-```bash
-python scripts/download_replay.py
-python src/producer.py --file data/raw/replay/events.csv --seconds-per-hour 1
-```
+To replay the full 6 weeks, follow the final run below.
 
 Useful producer options: `--seconds-per-hour` (speed), `--late 0.05`, `--duplicates 0.02` and `--malformed 0.01` (inject errors). Live mode (`--mode live`) polls the OpenAQ API and needs `OPENAQ_API_KEY`.
 
 Results are written to `output/`. Delete it before a new run, because the checkpoints remember what was already read.
+
+#### Final run
+
+The results of the report, of `src/streaming_analysis.ipynb` and of Part 3 come from this run: the full 6 weeks with the default options (watermark 2 hours, trigger 10 seconds, no injected errors), on an empty topic and without `output/`.
+
+```bash
+python scripts/download_replay.py
+
+# 1. Empty topic: "docker compose down" removes the Kafka container and its messages
+docker compose down
+docker compose up -d kafka kafka-init
+
+# 2. Delete output/ if it exists, then start the streaming job
+docker compose up streaming
+
+# 3. In another terminal (about 18 minutes)
+python src/producer.py --file data/raw/replay/events.csv --seconds-per-hour 1
+```
+
+When to stop the job: the producer ends with the line `... total 215680`. The job reads Kafka every 10 seconds, so wait about one minute, until in each folder of `output/checkpoints/` (`checked`, `clean`, `windows`) the last file of `offsets/` (highest number) ends with `{"air-quality":{"0":215680}}` and `commits/` has a file with the same number. Then stop the job with Ctrl+C in its terminal, and Kafka with `docker compose stop`.
+
+Expected: 215,680 messages in `output/checked`, 98,060 clean events in `output/clean`, 120,837 windows in `output/windows`, of which 5,994 episode windows, merged into 614 episodes (no2 214, pm10 186, pm25 214).
 
 ### Analysis
 
@@ -155,3 +172,74 @@ docker compose run --rm --no-deps streaming spark-submit src/compare_runs.py out
 | `src/streaming.py` | Cleans the stream, detects high hours and episode windows |
 | `src/compare_runs.py` | Compares two runs (restart experiment) |
 | `src/streaming_analysis.ipynb` | Analysis and figures (`figures/part2_*`) |
+
+
+## Part 3 - Variety (GraphFrames)
+
+**Sub-question:** When stations are linked by how their pollution onsets follow each other, which stations are central, which ones rise first (sentinels), and which groups of stations behave the same way?
+
+### Graph model
+
+- Vertices: `site` (a monitoring site: station, commune, department, region, coordinates, pollutants) and `department`.
+- Edges: `(site)-[in]->(department)`, and `(a)-[follows {pollutant}]->(b)` when onsets of `a` often come 1 to 2 hours after onsets of `b`. An onset is the first high hour after a normal hour, with the same high hours as Part 2 (above the 90th percentile of the site, pollutant and local hour), in October-November 2018-2025 without 2020.
+- Lift = support / expected: how many times more often `a` follows `b` than by chance (support = onsets of `a` 1 to 2 hours after an onset of `b`). Default thresholds: lag 2 hours, support >= 5, lift >= 2.0.
+- Rule 1: two locations of the same department closer than 600 m, whose periods overlap by at most 60 days, are the same station and are merged into one site.
+- Rule 2: the vertex properties must agree with the edges: the region of a site is the region of its department (2a), and the pollutant of a `follows` edge is measured at both sites (2b). Violations are repaired on the vertices.
+
+The analysis uses motifs (reciprocal and one-way edges, chains), PageRank on all `follows` edges (central stations) and on the one-way edges (sentinel stations), label propagation, a sensitivity analysis (lag 1, 2, 3 hours x lift 1.5 to 3.0), and links with Part 1 (mean levels) and Part 2 (episodes of autumn 2026).
+
+### Requirements
+
+- Docker Desktop with at least 8 GB of memory for its VM (Settings > Resources). Each script runs Spark with 4 GB.
+- The Part 1 outputs in `data/processed/`: `stations_clean`, `openaq_clean` and `analysis_hourly` (Part 1 steps 1 and 2, up to `src/join.ipynb`), and `baseline/` (already in the repository).
+- Optional: the Part 2 outputs in `output/` (final run of Part 2), for section 7 of the analysis and figure 5.
+
+GraphFrames: nothing to install by hand. The `graph` service of `docker-compose.yml` uses the `jupyter/pyspark-notebook:spark-3.5.0` image and downloads `graphframes 0.8.3-spark3.5-s_2.12` from repos.spark-packages.org when it starts, so an internet connection is needed. The commands are the same on Mac, Linux and Windows.
+
+### How to run
+
+Run the four commands in this order, one at a time:
+
+```bash
+# 1. Reference graph, lag 2 hours (about 1 minute) -> data/graph
+docker compose run --rm graph src/graph_build.py
+
+# 2. Same graph with lag 1 hour (about 1 minute) -> data/graph_lag1
+docker compose run --rm graph src/graph_build.py --lag 1 --output data/graph_lag1
+
+# 3. Same graph with lag 3 hours (about 1 minute) -> data/graph_lag3
+docker compose run --rm graph src/graph_build.py --lag 3 --output data/graph_lag3
+
+# 4. Analysis (about 2 minutes) -> data/graph/results and figures/part3_fig1 to part3_fig5
+docker compose run --rm graph src/graph_analysis.py
+```
+
+The durations were measured on a laptop with 8 GB for Docker; the first run also downloads the image (a few minutes). Steps 2 and 3 are only used by the sensitivity analysis (section 6 and figure 4). `src/graph_build.py` also accepts `--min-support` and `--min-lift`; `src/graph_analysis.py` accepts `--graph` (default `data/graph`) and `--part2` (default `output`).
+
+### Expected results
+
+| Step | Expected |
+|---|---|
+| Rule 1 | 105 locations, 17 pairs violating the rule, 16 locations merged, 89 sites |
+| Candidate `follows` edges (lag 2) | 7,501, then 148 self-loops removed |
+| Weak edges | 3,909 removed, 3,444 `follows` edges kept (no2 2,010, pm10 879, pm25 555) |
+| Rule 2 | 2a: 0 violations; 2b: 19 violations repaired (one site modified) |
+| Graph | 107 vertices (89 sites, 18 departments), 3,533 edges (3,444 `follows`, 89 `in`); 76 sites in the `follows` graph, 13 isolated |
+| Lag 1 and lag 3 | 3,008 and 2,903 `follows` edges; rule 2b: 23 and 15 violations |
+| Motifs | 2,292 reciprocal and 1,152 one-way edges (66.6 % reciprocal) |
+| PageRank | top central: VITRY-SUR-SEINE, GENNEVILLIERS, Evreux Centre; top sentinel: RN6-MELUN, Montargis Les Cites |
+| Section 7 (with Part 2) | regional days: no2 3, pm10 3, pm25 8 |
+
+### Possible problems
+
+- Exit code 137: Docker does not have enough memory. Run one container at a time (stop the streaming job and Jupyter first), or give more memory to Docker.
+- Section 7 prints `Part 2 outputs not found`: `output/` does not exist. Run the final run of Part 2, then step 4 again. The other sections and figures 1 to 4 do not need it.
+- Section 6 prints `No graph in data/graph_lag1`: run steps 2 and 3 before step 4.
+- `output/` can only be read from a container that mounts the repository at `/home/jovyan/work`, like the `graph` service, because the Spark file sink stores these paths in `output/*/_spark_metadata`.
+
+### Files
+
+| File | Role |
+|---|---|
+| `src/graph_build.py` | Builds the property graph: vertices, `in` and `follows` edges, quality rules, structural cleaning (`data/graph`) |
+| `src/graph_analysis.py` | Motifs, PageRank, label propagation, sensitivity, links with Parts 1 and 2, figures (`figures/part3_*`) |

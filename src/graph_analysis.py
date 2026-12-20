@@ -5,6 +5,7 @@ import statistics
 
 import matplotlib.pyplot as plt
 from matplotlib.patches import FancyArrowPatch
+from matplotlib.ticker import MaxNLocator
 from scipy.stats import spearmanr
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
@@ -26,6 +27,7 @@ spark = SparkSession.builder \
     .getOrCreate()
 spark.sparkContext.setLogLevel("ERROR")
 spark.sparkContext.setCheckpointDir(args.graph + "/checkpoints")
+plt.rcParams["font.size"] = 8
 
 PROCESSED = "data/processed"
 BASELINE = "baseline"
@@ -42,7 +44,7 @@ REGION_COLORS = {"Paris": "#1f3b73", "Petite couronne": "#5b8bd0", "Grande couro
                  "Hors Ile-de-France": "#8a8a8a"}
 LAG_COLORS = {1: "#78aee8", 2: "#2a78d6", 3: "#0f3f80"}
 LAG_MARKERS = {1: "o", 2: "s", 3: "^"}
-LAG_SIZES = {1: 7, 2: 10, 3: 6}
+LAG_SIZES = {1: 5, 2: 7, 3: 4}
 MIN_SUPPORT = 5
 MIN_LIFT = 2.0
 MIN_LIFTS = [1.5, 2.0, 2.5, 3.0]
@@ -50,8 +52,10 @@ TOGETHER_LIFTS = [2.0, 3.0, 4.0]
 LAG_GRAPHS = {1: "data/graph_lag1", 2: "data/graph", 3: "data/graph_lag3"}
 DISTANCE_CLASSES = ["0-10", "10-25", "25-50", "50-100", "100-200", ">200"]
 ZOOM = (2.15, 2.65, 48.70, 49.05)
-OFFSETS = [(8, 8), (8, -8), (-8, 8), (-8, -8), (0, 30), (0, -30), (20, 20), (20, -20), (-20, 20), (-20, -20),
-           (35, 0), (-35, 0), (35, 35), (35, -35), (-35, 35), (-35, -35)]
+OFFSETS = [(round(r * math.cos(math.radians(a))), round(r * math.sin(math.radians(a))))
+           for r in [8, 18, 30, 45, 60, 75] for a in range(30, 390, 30)]
+BOLD = {"fontweight": "bold"}
+ITALIC = {"fontstyle": "italic", "color": "#555555"}
 ASPECT = 1 / math.cos(math.radians(49))
 
 
@@ -143,13 +147,21 @@ def print_spearman(name, rows, x, y):
 
 
 def point_size(value, largest):
-    return 15 + 285 * value / largest
+    return 8 + 110 * value / largest
 
 
-def place_labels(fig, labels, obstacles):
+def crosses(a, b, c, d):
+    def side(p, q, r):
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    return side(a, b, c) * side(a, b, d) < 0 and side(c, d, a) * side(c, d, b) < 0
+
+
+def place_labels(fig, labels, obstacles, blocked=()):
     renderer = fig.canvas.get_renderer()
-    placed = []
-    for target, text, x, y in labels:
+    placed = [artist.get_window_extent(renderer).expanded(1.05, 1.15) for artist in blocked]
+    leaders = []
+    segments = []
+    for target, text, x, y, style in labels:
         area = target.get_window_extent(renderer)
         center = target.transData.transform((x, y))
         points = []
@@ -160,25 +172,36 @@ def place_labels(fig, labels, obstacles):
                     points.append((point, math.sqrt(size) / 2 * fig.dpi / 72))
         best = None
         for dx, dy in OFFSETS:
-            options = dict(xytext=(dx, dy), textcoords="offset points", fontsize=8, color="#191919", zorder=6,
-                           ha="left" if dx > 0 else "right" if dx < 0 else "center",
-                           va="bottom" if dy > 0 else "top" if dy < 0 else "center",
+            options = dict(xytext=(dx, dy), textcoords="offset points", fontsize=7, color="#191919", zorder=6,
+                           ha="left" if dx > 2 else "right" if dx < -2 else "center",
+                           va="bottom" if dy > 2 else "top" if dy < -2 else "center",
                            bbox=dict(facecolor="white", edgecolor="none", alpha=0.85, pad=1))
+            options.update(style)
             note = target.annotate(text, (x, y), **options)
             box = note.get_window_extent(renderer).expanded(1.08, 1.3)
             note.remove()
+            middle = ((box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2)
+            line = [(center[0] + (middle[0] - center[0]) * k / 12, center[1] + (middle[1] - center[1]) * k / 12)
+                    for k in range(1, 12)]
+            line = [q for q in line if not box.contains(q[0], q[1])]
             score = 10 * len([b for b in placed if box.overlaps(b)])
+            score += 10 * len([b for b in placed if len([q for q in line if b.contains(q[0], q[1])]) > 0])
+            score += 10 * len([leader for leader in leaders
+                               if len([q for q in leader if box.contains(q[0], q[1])]) > 0])
+            score += 5 * len([seg for seg in segments if crosses(center, middle, seg[0], seg[1])])
             score += len([p for p, r in points
                           if box.x0 - r < p[0] < box.x1 + r and box.y0 - r < p[1] < box.y1 + r])
             if box.x0 < area.x0 or box.x1 > area.x1 or box.y0 < area.y0 or box.y1 > area.y1:
                 score += 100
             if best is None or score < best[0]:
-                best = (score, options, box)
+                best = (score, options, box, line, (center, middle))
             if score == 0:
                 break
         target.annotate(text, (x, y), arrowprops=dict(arrowstyle="-", color="#555555", linewidth=0.7,
                                                       shrinkA=0, shrinkB=3), **best[1])
         placed.append(best[2])
+        leaders.append(best[3])
+        segments.append(best[4])
 
 
 print("=== Graph read from", args.graph)
@@ -369,30 +392,31 @@ stations = [r["station"] for r in names.values()]
 def label_of(site):
     r = names[site]
     if stations.count(r["station"]) > 1:
-        return r["station"] + " (" + r["commune"] + ")"
+        return r["station"] + " (" + site + ")"
     return r["station"]
 
 
 top_sentinels = [r["id"] for r in sorted(all_rows, key=lambda r: -r["sentinel_rank"])[:5]]
 top_central = [r["id"] for r in sorted(all_rows, key=lambda r: -r["central_rank"])[:5]]
 
-fig, axes = plt.subplots(1, 2, figsize=(15, 6.2))
+fig, axes = plt.subplots(1, 2, figsize=(7.2, 3.2))
 ax = axes[0]
 largest = max(max(r["inDegree"], r["outDegree"]) for r in all_rows) + 5
-ax.plot([0, largest], [0, largest], color="#444444", linestyle="--", linewidth=1)
+ax.plot([0, largest], [0, largest], color="#444444", linestyle="--", linewidth=0.8)
 for region in REGIONS:
     members = [r for r in all_rows if names[r["id"]]["region"] == region]
-    ax.scatter([r["outDegree"] for r in members], [r["inDegree"] for r in members], s=45,
-               color=REGION_COLORS[region], edgecolor="white", linewidth=0.8, label=region, zorder=3)
-ax.text(0.03, 0.97, "Above the dashed line: the station rises before\nthe others more often than after",
-        transform=ax.transAxes, va="top", fontsize=9, color="#191919",
-        bbox=dict(facecolor="white", edgecolor="#cccccc", pad=4))
+    ax.scatter([r["outDegree"] for r in members], [r["inDegree"] for r in members], s=14,
+               color=REGION_COLORS[region], edgecolor="white", linewidth=0.4, label=region, zorder=3)
+note = ax.text(0.97, 0.03, "Above the dashed line: rises first more often",
+               transform=ax.transAxes, ha="right", va="bottom", fontsize=7, color="#191919",
+               bbox=dict(facecolor="white", edgecolor="#cccccc", pad=2))
 ax.set_xlim(0, largest)
 ax.set_ylim(0, largest)
-ax.set_xlabel("Out-degree (number of stations it follows)")
-ax.set_ylabel("In-degree (number of stations that follow it)")
-ax.set_title("In- and out-degree per site, all pollutants\n(names: top 5 sentinel stations)")
-ax.legend(title="Region", loc="lower right", fontsize=9)
+ax.set_xlabel("Out-degree (stations it follows)")
+ax.set_ylabel("In-degree (stations that follow it)")
+ax.set_title("Degrees per site, all pollutants\nbold: top 5 sentinel, italic: top 3 central")
+region_legend = ax.legend(title="Region", loc="upper left", fontsize=7, title_fontsize=7, borderpad=0.4,
+                          labelspacing=0.3)
 ax.grid(alpha=0.3)
 ax.set_axisbelow(True)
 ax = axes[1]
@@ -401,20 +425,23 @@ totals_by_pollutant = {p: [r["inDegree"] + r["outDegree"] for r in score_rows if
 top_total = max(max(v) for v in totals_by_pollutant.values())
 bins = list(range(0, top_total + 10, 5))
 for p in POLLUTANTS:
-    ax.hist(totals_by_pollutant[p], bins=bins, histtype="step", linewidth=2, color=COLORS[p],
+    ax.hist(totals_by_pollutant[p], bins=bins, histtype="step", linewidth=1.3, color=COLORS[p],
             label="%s (%d sites)" % (p, len(totals_by_pollutant[p])))
-ax.set_xlabel("Total degree (in + out follows edges of the pollutant)")
+ax.set_xlabel("Total degree (in + out)")
 ax.set_ylabel("Number of sites")
 ax.set_title("Total degree per site, by pollutant\n(bins of 5 edges)")
-ax.legend(title="Pollutant", loc="upper left", fontsize=9)
+ax.legend(title="Pollutant", loc="upper left", fontsize=7, title_fontsize=7)
 ax.grid(axis="y", alpha=0.3)
 ax.set_axisbelow(True)
 plt.tight_layout()
 fig.canvas.draw()
-place_labels(fig, [(axes[0], label_of(r["id"]), r["outDegree"], r["inDegree"])
-                   for site in top_sentinels for r in all_rows if r["id"] == site],
-             [(axes[0], r["outDegree"], r["inDegree"], 45) for r in all_rows])
-plt.savefig(FIGURES + "/part3_fig1_degrees.png", dpi=150, bbox_inches="tight")
+degree_labels = [(axes[0], label_of(r["id"]), r["outDegree"], r["inDegree"], BOLD)
+                 for site in top_sentinels for r in all_rows if r["id"] == site]
+degree_labels += [(axes[0], label_of(r["id"]), r["outDegree"], r["inDegree"], ITALIC)
+                  for site in top_central[:3] if site not in top_sentinels for r in all_rows if r["id"] == site]
+place_labels(fig, degree_labels, [(axes[0], r["outDegree"], r["inDegree"], 14) for r in all_rows],
+             [note.get_bbox_patch(), region_legend])
+plt.savefig(FIGURES + "/part3_fig1_degrees.png", dpi=200, bbox_inches="tight")
 plt.close()
 
 print("\n=== 4. Label propagation")
@@ -455,137 +482,144 @@ lon_min = min(r["longitude"] for r in map_rows) - 0.25
 lon_max = east + 2.55
 lat_min = min(r["latitude"] for r in map_rows) - 0.15
 lat_max = max(r["latitude"] for r in map_rows) + 0.15
-arrows = one_way_top.limit(25).collect()
+arrows = one_way_top.limit(20).collect()
 
 
 def in_zoom(lon, lat):
     return ZOOM[0] <= lon <= ZOOM[1] and ZOOM[2] <= lat <= ZOOM[3]
 
 
-def draw_sites(ax, column, largest):
+def draw_sites(ax, largest):
     for region in REGIONS:
-        members = [r for r in map_rows if r["region"] == region and r[column] is not None]
+        members = [r for r in map_rows if r["region"] == region and r["sentinel_rank"] is not None]
         ax.scatter([r["longitude"] for r in members], [r["latitude"] for r in members],
-                   s=[point_size(r[column], largest) for r in members], color=REGION_COLORS[region],
-                   edgecolor="white", linewidth=0.8, alpha=0.9, zorder=3)
-    outside = [r for r in map_rows if r[column] is None]
+                   s=[point_size(r["sentinel_rank"], largest) for r in members], color=REGION_COLORS[region],
+                   edgecolor="white", linewidth=0.5, alpha=0.9, zorder=3)
+    outside = [r for r in map_rows if r["sentinel_rank"] is None]
     ax.scatter([r["longitude"] for r in outside], [r["latitude"] for r in outside],
-               marker="x", s=25, color="#b0b0b0", linewidth=1, zorder=2)
+               marker="x", s=12, color="#b0b0b0", linewidth=0.8, zorder=2)
+    for r in map_rows:
+        if r["id"] in top_central:
+            ring = (math.sqrt(point_size(r["sentinel_rank"], largest)) + 5) ** 2
+            ax.scatter([r["longitude"]], [r["latitude"]], s=ring, facecolor="none", edgecolor="#191919",
+                       linewidth=1.0, zorder=4)
 
 
 def draw_arrows(ax):
     for r in arrows:
         ax.add_patch(FancyArrowPatch((r["dst_lon"], r["dst_lat"]), (r["src_lon"], r["src_lat"]),
-                                     arrowstyle="-|>", mutation_scale=9, color=COLORS[r["pollutant"]],
-                                     linewidth=1.1, alpha=0.8, shrinkA=4, shrinkB=4, zorder=2))
+                                     arrowstyle="-|>", mutation_scale=7, color=COLORS[r["pollutant"]],
+                                     linewidth=0.8, alpha=0.8, shrinkA=3, shrinkB=3, zorder=2))
 
 
-fig, axes = plt.subplots(1, 2, figsize=(20, 7.8))
-panels = [("central_rank", "Central stations\nsize = PageRank on all follows edges", top_central, "central PageRank"),
-          ("sentinel_rank", "Sentinel stations\nsize = PageRank on one-way edges; arrows = 25 one-way edges with the "
-                            "largest lift, from the station that rises first", top_sentinels, "sentinel score")]
+fig, ax = plt.subplots(figsize=(7.2, 4.4))
+largest = max(r["sentinel_rank"] for r in map_rows if r["sentinel_rank"] is not None)
+smallest = min(r["sentinel_rank"] for r in map_rows if r["sentinel_rank"] is not None)
+inset = ax.inset_axes([east + 0.45, lat_min + 0.1, 1.9, 1.3], transform=ax.transData)
 labels = []
 obstacles = []
-legends = []
-for ax, (column, title, labelled, size_name) in zip(axes, panels):
-    largest = max(r[column] for r in map_rows if r[column] is not None)
-    smallest = min(r[column] for r in map_rows if r[column] is not None)
-    inset = ax.inset_axes([east + 0.45, lat_min + 0.1, 1.9, 1.3], transform=ax.transData)
-    for target in [ax, inset]:
-        if column == "sentinel_rank":
-            draw_arrows(target)
-        draw_sites(target, column, largest)
-    for r in map_rows:
-        size = point_size(r[column], largest) if r[column] is not None else 25
-        obstacles.append((ax, r["longitude"], r["latitude"], size))
-        if in_zoom(r["longitude"], r["latitude"]):
-            obstacles.append((inset, r["longitude"], r["latitude"], size))
-    for site in labelled:
+for target in [ax, inset]:
+    draw_arrows(target)
+    draw_sites(target, largest)
+for r in map_rows:
+    size = point_size(r["sentinel_rank"], largest) if r["sentinel_rank"] is not None else 12
+    if r["id"] in top_central:
+        size = (math.sqrt(size) + 5) ** 2
+    obstacles.append((ax, r["longitude"], r["latitude"], size))
+    if in_zoom(r["longitude"], r["latitude"]):
+        obstacles.append((inset, r["longitude"], r["latitude"], size))
+for site_ids, style in [(top_sentinels, BOLD), (top_central, ITALIC)]:
+    for site in site_ids:
         r = names[site]
         target = inset if in_zoom(r["longitude"], r["latitude"]) else ax
-        labels.append((target, label_of(site), r["longitude"], r["latitude"]))
-    ax.set_xlim(lon_min, lon_max)
-    ax.set_ylim(lat_min, lat_max)
-    ax.set_aspect(ASPECT)
-    ax.set_xlabel("Longitude (°)")
-    ax.set_ylabel("Latitude (°)")
-    ax.set_title(title, fontsize=11)
-    ax.grid(alpha=0.3)
-    ax.set_axisbelow(True)
-    inset.set_xlim(ZOOM[0], ZOOM[1])
-    inset.set_ylim(ZOOM[2], ZOOM[3])
-    inset.set_aspect(ASPECT)
-    inset.tick_params(labelsize=7)
-    inset.set_title("Paris and inner suburbs", fontsize=8)
-    ax.indicate_inset_zoom(inset, edgecolor="#555555")
-    region_handles = [plt.Line2D([], [], marker="o", color="none", markerfacecolor=REGION_COLORS[region],
-                                 markeredgecolor="white", markersize=8, label=region) for region in REGIONS]
-    region_handles.append(plt.Line2D([], [], marker="x", color="#b0b0b0", linestyle="none", markersize=7,
-                                     label="not in the follows graph"))
-    size_handles = [plt.scatter([], [], s=point_size(value, largest), color="#cccccc", edgecolor="#888888",
-                                label="%.2f" % value) for value in [largest, (largest + smallest) / 2, smallest]]
-    legends.append(ax.legend(handles=region_handles, title="Region", loc="upper left", bbox_to_anchor=(0.0, -0.15),
-                             ncol=2, fontsize=8, title_fontsize=9, frameon=False))
-    ax.add_artist(legends[-1])
-    legends.append(ax.legend(handles=size_handles, title="Point size: " + size_name, loc="upper left",
-                             bbox_to_anchor=(0.42, -0.15), ncol=3, fontsize=8, title_fontsize=9, frameon=False,
-                             columnspacing=1.5))
-    if column == "sentinel_rank":
-        ax.add_artist(legends[-1])
-        legends.append(ax.legend(handles=[plt.Line2D([], [], color=COLORS[p], linewidth=1.5, label=p)
-                                          for p in POLLUTANTS],
-                                 title="Arrow colour: pollutant", loc="upper left", bbox_to_anchor=(0.72, -0.15),
-                                 ncol=3, fontsize=8, title_fontsize=9, frameon=False))
+        labels.append((target, label_of(site), r["longitude"], r["latitude"], style))
+note = ax.text(lon_max - 0.08, lat_max - 0.06, "bold: top 5 sentinel stations\nitalic + black ring: top 5 central stations",
+               ha="right", va="top", fontsize=7, color="#191919",
+               bbox=dict(facecolor="white", edgecolor="#cccccc", pad=2))
+ax.set_xlim(lon_min, lon_max)
+ax.set_ylim(lat_min, lat_max)
+ax.set_aspect(ASPECT)
+ax.set_xlabel("Longitude (°)")
+ax.set_ylabel("Latitude (°)")
+ax.set_title("Sentinel score (point size) and central stations (black ring)\n"
+             "arrows: 20 one-way edges with the largest lift, from the station that rises first")
+ax.grid(alpha=0.3)
+ax.set_axisbelow(True)
+inset.set_xlim(ZOOM[0], ZOOM[1])
+inset.set_ylim(ZOOM[2], ZOOM[3])
+inset.set_aspect(ASPECT)
+inset.tick_params(labelsize=6)
+inset.set_title("Paris and inner suburbs", fontsize=7)
+ax.indicate_inset_zoom(inset, edgecolor="#555555")
+region_handles = [plt.Line2D([], [], marker="o", color="none", markerfacecolor=REGION_COLORS[region],
+                             markeredgecolor="white", markersize=6, label=region) for region in REGIONS]
+region_handles.append(plt.Line2D([], [], marker="x", color="#b0b0b0", linestyle="none", markersize=5,
+                                 label="not in the follows graph"))
+size_handles = [plt.scatter([], [], s=point_size(value, largest), color="#cccccc", edgecolor="#888888",
+                            label="%.2f" % value) for value in [largest, (largest + smallest) / 2, smallest]]
+size_handles.append(plt.Line2D([], [], marker="o", color="none", markerfacecolor="none", markeredgecolor="#191919",
+                               markersize=8, label="top 5 central"))
+legends = [ax.legend(handles=region_handles, title="Region", loc="upper center", bbox_to_anchor=(0.5, -0.17),
+                     ncol=5, fontsize=7, title_fontsize=7, frameon=False, columnspacing=1.2, handletextpad=0.3)]
+ax.add_artist(legends[-1])
+legends.append(ax.legend(handles=size_handles, title="Sentinel score (point size)", loc="upper left",
+                         bbox_to_anchor=(0.02, -0.33), ncol=4, fontsize=7, title_fontsize=7, frameon=False,
+                         columnspacing=1.2, handletextpad=0.3))
+ax.add_artist(legends[-1])
+legends.append(ax.legend(handles=[plt.Line2D([], [], color=COLORS[p], linewidth=1.2, label=p) for p in POLLUTANTS],
+                         title="One-way edge (arrow colour)", loc="upper right", bbox_to_anchor=(0.98, -0.33),
+                         ncol=3, fontsize=7, title_fontsize=7, frameon=False, columnspacing=1.2, handlelength=1.5))
 plt.tight_layout()
 fig.canvas.draw()
-place_labels(fig, labels, obstacles)
-plt.savefig(FIGURES + "/part3_fig2_map.png", dpi=150, bbox_inches="tight", bbox_extra_artists=legends)
+place_labels(fig, labels, obstacles, [note.get_bbox_patch()])
+plt.savefig(FIGURES + "/part3_fig2_map.png", dpi=200, bbox_inches="tight", bbox_extra_artists=legends)
 plt.close()
 
 distance_rows = distance_table.collect()
-fig, axes = plt.subplots(1, 2, figsize=(15, 5.5))
+fig, axes = plt.subplots(1, 2, figsize=(7.2, 3.0))
 ax = axes[0]
 for p in POLLUTANTS:
     points = [r for r in located_rows if r["pollutant"] == p]
-    ax.scatter([max(r["distance_km"], 0.3) for r in points], [r["lift"] for r in points], s=5, alpha=0.2,
+    ax.scatter([max(r["distance_km"], 0.3) for r in points], [r["lift"] for r in points], s=2, alpha=0.2,
                color=COLORS[p], linewidth=0)
 for p in POLLUTANTS:
     medians = [r for r in distance_rows if r["pollutant"] == p]
     ax.plot([r["median_km"] for r in medians], [r["median_lift"] for r in medians], color=COLORS[p],
-            linewidth=2, marker="o", markersize=7, markeredgecolor="white", label=p + " median by distance class")
-ax.axhline(1, color="#444444", linestyle="--", linewidth=1)
-ax.axhline(MIN_LIFT, color="#444444", linestyle=":", linewidth=1.5)
-ax.text(0.32, 1.05, "chance (lift = 1)", fontsize=8, color="#444444", va="bottom",
-        bbox=dict(facecolor="white", edgecolor="none", alpha=0.8, pad=1))
-ax.text(0.32, MIN_LIFT + 0.05, "threshold kept (lift = 2)", fontsize=8, color="#444444", va="bottom",
-        bbox=dict(facecolor="white", edgecolor="none", alpha=0.8, pad=1))
-ax.scatter([], [], s=12, color="#999999", alpha=0.5, label="one candidate edge (support >= 5)")
+            linewidth=1.4, marker="o", markersize=4, markeredgecolor="white", markeredgewidth=0.5,
+            label=p + " median by class")
+ax.axhline(1, color="#444444", linestyle="--", linewidth=0.8)
+ax.axhline(MIN_LIFT, color="#444444", linestyle=":", linewidth=1.0)
+ax.text(0.32, 1.05, "chance (lift = 1)", fontsize=7, color="#444444", va="bottom",
+        bbox=dict(facecolor="white", edgecolor="none", alpha=0.8, pad=0.5))
+ax.text(0.32, MIN_LIFT + 0.05, "threshold kept (lift = 2)", fontsize=7, color="#444444", va="bottom",
+        bbox=dict(facecolor="white", edgecolor="none", alpha=0.8, pad=0.5))
+ax.scatter([], [], s=6, color="#999999", alpha=0.6, label="one candidate edge")
 ax.set_xscale("log")
 ax.set_xticks([1, 10, 25, 50, 100, 200])
 ax.set_xticklabels(["1", "10", "25", "50", "100", "200"])
 ax.set_xlabel("Distance between the two sites (km, log scale)")
-ax.set_ylabel("Lift (observed / expected co-occurrences)")
-ax.set_title("Lift of the candidate edges by distance")
-ax.legend(loc="upper right", fontsize=8)
+ax.set_ylabel("Lift (observed / expected)")
+ax.set_title("Lift of the candidate edges (support >= 5)")
+ax.legend(loc="upper right", fontsize=7, borderpad=0.4, labelspacing=0.3, handlelength=1.5)
 ax.grid(alpha=0.3)
 ax.set_axisbelow(True)
 ax = axes[1]
 for p in POLLUTANTS:
     shares = {r["distance_class"]: r["one_way_pct"] for r in distance_rows if r["pollutant"] == p}
     xs = [i for i, c in enumerate(DISTANCE_CLASSES) if shares.get(c) is not None]
-    ax.plot(xs, [shares[DISTANCE_CLASSES[i]] for i in xs], color=COLORS[p], linewidth=2, marker="o", markersize=7,
-            markeredgecolor="white", label=p)
+    ax.plot(xs, [shares[DISTANCE_CLASSES[i]] for i in xs], color=COLORS[p], linewidth=1.4, marker="o",
+            markersize=4, markeredgecolor="white", markeredgewidth=0.5, label=p)
 ax.set_xticks(range(len(DISTANCE_CLASSES)))
 ax.set_xticklabels(DISTANCE_CLASSES)
 ax.set_ylim(0, 100)
 ax.set_xlabel("Distance class (km)")
-ax.set_ylabel("One-way edges among the edges kept (%)")
-ax.set_title("Share of one-way edges by distance (lift >= 2)")
-ax.legend(title="Pollutant", loc="upper left", fontsize=9)
+ax.set_ylabel("One-way edges (% of the edges kept)")
+ax.set_title("One-way edges by distance (lift >= 2)")
+ax.legend(title="Pollutant", loc="upper left", fontsize=7, title_fontsize=7)
 ax.grid(alpha=0.3)
 ax.set_axisbelow(True)
 plt.tight_layout()
-plt.savefig(FIGURES + "/part3_fig3_distance.png", dpi=150, bbox_inches="tight")
+plt.savefig(FIGURES + "/part3_fig3_distance.png", dpi=200, bbox_inches="tight")
 plt.close()
 
 print("\n=== 5. Link with Part 1: are the central and sentinel stations the most polluted?")
@@ -633,20 +667,37 @@ print("together_groups: label propagation groups on the 'rise together' subgraph
 sensitivity_table.orderBy("lag", "min_lift").show(20)
 sensitivity_table.coalesce(1).write.mode("overwrite").parquet(RESULTS + "/sensitivity")
 
-fig, axes = plt.subplots(1, 4, figsize=(18, 4.8))
+robust = []
+for site in names:
+    central_settings = len([x for x in grid if site in x["central_top"]])
+    sentinel_settings = len([x for x in grid if site in x["sentinel_top"]])
+    if central_settings + sentinel_settings > 0:
+        r = names[site]
+        robust.append((site, r["station"], r["commune"], r["region"], central_settings, sentinel_settings))
+robust_table = spark.createDataFrame(robust, "id string, station string, commune string, region string, "
+                                             "central_settings int, sentinel_settings int")
+robust_table.coalesce(1).write.mode("overwrite").parquet(RESULTS + "/robust")
+print("Robust core: number of the %d settings (min-lift x lag) in which a site is in the top 10" % len(grid))
+for column, title in [("central_settings", "central"), ("sentinel_settings", "sentinel")]:
+    print("Top 10 %s stations in at least 6 of the %d settings:" % (title, len(grid)))
+    robust_table.filter(F.col(column) >= 6).orderBy(F.desc(column), "station") \
+        .select("id", "station", "commune", "region", column).show(20, truncate=False)
+
+fig, axes = plt.subplots(2, 2, figsize=(7.2, 5.0))
 panels = [("density", "Density", "Density of the follows graph", (0, 1)),
           ("reciprocal_pct", "Reciprocal edges (%)", "Reciprocal edges", (0, 100)),
           ("central_overlap", "Sites in common with the reference", "Top 10 central stations", (0, 10.5)),
           ("sentinel_overlap", "Sites in common with the reference", "Top 10 sentinel stations", (0, 10.5))]
-for ax, (column, ylabel, title, limits) in zip(axes, panels):
+for ax, (column, ylabel, title, limits) in zip(axes.flatten(), panels):
     for lag in [2, 1, 3]:
         rows = sorted([x for x in grid if x["lag"] == lag], key=lambda x: x["min_lift"])
         if not rows:
             continue
-        ax.plot([x["min_lift"] for x in rows], [x[column] for x in rows], color=LAG_COLORS[lag], linewidth=2,
-                marker=LAG_MARKERS[lag], markersize=LAG_SIZES[lag], markeredgecolor="white", label="lag %d h" % lag)
+        ax.plot([x["min_lift"] for x in rows], [x[column] for x in rows], color=LAG_COLORS[lag], linewidth=1.4,
+                marker=LAG_MARKERS[lag], markersize=LAG_SIZES[lag], markeredgecolor="white", markeredgewidth=0.5,
+                label="lag %d h" % lag)
     if reference and reference[0][column] is not None:
-        ax.plot([MIN_LIFT], [reference[0][column]], marker="o", markersize=15, color="#191919",
+        ax.plot([MIN_LIFT], [reference[0][column]], marker="o", markersize=11, color="#191919", markeredgewidth=0.8,
                 fillstyle="none", linestyle="none", label="reference (lag 2 h, lift 2)")
     ax.set_ylim(limits)
     ax.set_xticks(MIN_LIFTS)
@@ -655,11 +706,11 @@ for ax, (column, ylabel, title, limits) in zip(axes, panels):
     ax.set_title(title)
     ax.grid(alpha=0.3)
     ax.set_axisbelow(True)
-handles, names_lags = axes[0].get_legend_handles_labels()
+handles, names_lags = axes[0][0].get_legend_handles_labels()
 order = [names_lags.index(x) for x in ["lag 1 h", "lag 2 h", "lag 3 h", "reference (lag 2 h, lift 2)"] if x in names_lags]
-axes[0].legend([handles[i] for i in order], [names_lags[i] for i in order], loc="upper right", fontsize=8)
+axes[0][0].legend([handles[i] for i in order], [names_lags[i] for i in order], loc="upper right", fontsize=7)
 plt.tight_layout()
-plt.savefig(FIGURES + "/part3_fig4_sensitivity.png", dpi=150, bbox_inches="tight")
+plt.savefig(FIGURES + "/part3_fig4_sensitivity.png", dpi=200, bbox_inches="tight")
 plt.close()
 
 print("\n=== 7. Link with Part 2: do the past sentinels enter episodes first in autumn 2026?")
@@ -708,6 +759,26 @@ if os.path.exists(args.part2 + "/windows") and os.path.exists(args.part2 + "/cle
         .join(episode_counts, ["id", "pollutant"]) \
         .join(mean_rank, ["id", "pollutant"], "left").cache()
     link_rows = link.collect()
+
+    print("Ranked sites per pollutant: a site is ranked on a regional day only if it has an episode window that day;")
+    print("stream_sites = sites of the stream with a Part 1 baseline, graph_sites = those also in the follows graph.")
+    stream_sites.groupBy(F.col("parameter").alias("pollutant")).agg(F.count("*").alias("stream_sites")) \
+        .join(regional_days.groupBy(F.col("parameter").alias("pollutant")).agg(F.count("*").alias("regional_days")),
+              "pollutant", "left") \
+        .join(ranked.groupBy("parameter", "date").count().groupBy(F.col("parameter").alias("pollutant"))
+              .agg(F.round(F.avg("count"), 1).alias("ranked_per_day")), "pollutant", "left") \
+        .join(mean_rank.groupBy("pollutant").agg(F.count("*").alias("ranked_sites"),
+                                                 F.round(F.avg("mean_rank"), 1).alias("mean_rank"),
+                                                 F.round(F.min("mean_rank"), 1).alias("best_mean_rank"),
+                                                 F.round(F.max("mean_rank"), 1).alias("worst_mean_rank")),
+              "pollutant", "left") \
+        .join(link.groupBy("pollutant").agg(F.count("*").alias("graph_sites"),
+                                            F.count("mean_rank").alias("graph_sites_ranked")), "pollutant", "left") \
+        .fillna(0, ["regional_days", "ranked_sites", "graph_sites", "graph_sites_ranked"]) \
+        .withColumn("never_ranked", F.col("stream_sites") - F.col("ranked_sites")) \
+        .select("pollutant", "regional_days", "stream_sites", "ranked_sites", "never_ranked", "ranked_per_day",
+                "mean_rank", "best_mean_rank", "worst_mean_rank", "graph_sites", "graph_sites_ranked") \
+        .orderBy("pollutant").show()
     print("Spearman correlations (negative for the rank = past sentinels enter episodes earlier in 2026):")
     rhos = {}
     for p in POLLUTANTS:
@@ -720,25 +791,28 @@ if os.path.exists(args.part2 + "/windows") and os.path.exists(args.part2 + "/cle
         print_spearman(p + ": sentinel score vs episodes (crossed)", rows, "sentinel_rank", "episodes")
     link.join(sites, "id").coalesce(1).write.mode("overwrite").parquet(RESULTS + "/part2_link")
 
-    fig, axes = plt.subplots(2, 3, figsize=(15, 9))
+    fig, axes = plt.subplots(2, 3, figsize=(7.2, 4.8))
     for j, p in enumerate(POLLUTANTS):
         rows = [r for r in link_rows if r["pollutant"] == p]
-        panels = [("sentinel_rank", "mean_rank", "Sentinel score, 2018-2025", "Mean rank on regional days (1 = first)"),
-                  ("central_rank", "episodes", "Central PageRank, 2018-2025", "Episodes in autumn 2026")]
+        panels = [("sentinel_rank", "mean_rank", "Sentinel score, 2018-2025", "Mean rank on regional\ndays (1 = first)"),
+                  ("central_rank", "episodes", "Central PageRank, 2018-2025", "Episodes per site\nin autumn 2026")]
         for i, (x_column, y_column, xlabel, ylabel) in enumerate(panels):
             ax = axes[i][j]
             points = [(r[x_column], r[y_column]) for r in rows if r[y_column] is not None]
-            ax.scatter([x for x, y in points], [y for x, y in points], s=40, color=COLORS[p],
-                       edgecolor="white", linewidth=0.8)
+            ax.scatter([x for x, y in points], [y for x, y in points], s=14, color=COLORS[p],
+                       edgecolor="white", linewidth=0.4)
             rho = rhos[(p, y_column)]
             ax.set_title("%s (Spearman rho = %s)" % (p, "%.2f" % rho if rho is not None and not math.isnan(rho)
                                                      else "n/a"))
             ax.set_xlabel(xlabel)
-            ax.set_ylabel(ylabel)
+            if j == 0:
+                ax.set_ylabel(ylabel)
+            if y_column == "episodes":
+                ax.yaxis.set_major_locator(MaxNLocator(integer=True))
             ax.grid(alpha=0.3)
             ax.set_axisbelow(True)
     plt.tight_layout()
-    plt.savefig(FIGURES + "/part3_fig5_part2.png", dpi=150, bbox_inches="tight")
+    plt.savefig(FIGURES + "/part3_fig5_part2.png", dpi=200, bbox_inches="tight")
     plt.close()
 else:
     print("Part 2 outputs not found (" + args.part2 + "/windows and " + args.part2 + "/clean).")

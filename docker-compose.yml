@@ -18,8 +18,7 @@ services:
 
   # Part 2: one Kafka broker.
   kafka:
-    image: apache/kafka:3.7.0
-    container_name: kafka
+    image: apache/kafka:3.9.1
     ports:
       - "9092:9092"
     environment:
@@ -38,7 +37,7 @@ services:
 
   # Part 2: creates the topic once Kafka is ready, then stops.
   kafka-init:
-    image: apache/kafka:3.7.0
+    image: apache/kafka:3.9.1
     depends_on:
       - kafka
     command: >
