@@ -4,6 +4,13 @@ Project for the Data Processing and Analytics course (DISS-DPA), in three parts:
 
 **Research question:** How do weather conditions and geographical location relate to urban air pollution, and how can we identify monitoring stations that are important for detecting pollution episodes?
 
+To get the code:
+
+```bash
+git clone https://github.com/dekhilons/air-quality-project.git
+cd air-quality-project
+```
+
 ## Part 1 - Volume (Spark SQL)
 
 **Sub-question:** How do PM2.5, PM10, NO2 and O3 concentrations vary with location (Paris, inner suburbs, outer suburbs, outside Ile-de-France) and over time, and how are they related to temperature, wind and precipitation?
@@ -176,13 +183,13 @@ docker compose run --rm --no-deps streaming spark-submit src/compare_runs.py out
 
 ## Part 3 - Variety (GraphFrames)
 
-**Sub-question:** When stations are linked by how their pollution onsets follow each other, which stations are central, which ones rise first (sentinels), and which groups of stations behave the same way?
+**Sub-question:** When stations are linked by how their pollution rises follow each other, which stations are central, which ones rise first, and do they help to detect the episodes of autumn 2026 found in Part 2?
 
 ### Graph model
 
 - Vertices: `site` (a monitoring site: station, commune, department, region, coordinates, pollutants) and `department`.
-- Edges: `(site)-[in]->(department)`, and `(a)-[follows {pollutant}]->(b)` when onsets of `a` often come 1 to 2 hours after onsets of `b`. An onset is the first high hour after a normal hour, with the same high hours as Part 2 (above the 90th percentile of the site, pollutant and local hour), in October-November 2018-2025 without 2020.
-- Lift = support / expected: how many times more often `a` follows `b` than by chance (support = onsets of `a` 1 to 2 hours after an onset of `b`). Default thresholds: lag 2 hours, support >= 5, lift >= 2.0.
+- Edges: `(site)-[in]->(department)`, and `(a)-[follows {pollutant}]->(b)` when rises of `a` often come 1 to 2 hours (the lag) after rises of `b`. A rise (called onset in the code and in the outputs) is the first high hour after a normal hour, with the same high hours as Part 2 (above the 90th percentile of the site, pollutant and local hour), in October-November 2018-2025 without 2020.
+- Lift = support / expected: how many times more often `a` follows `b` than by chance (support = rises of `a` 1 to 2 hours after a rise of `b`). Default thresholds: lag 2 hours, support >= 5, lift >= 2.0.
 - Rule 1: two locations of the same department closer than 600 m, whose periods overlap by at most 60 days, are the same station and are merged into one site.
 - Rule 2: the vertex properties must agree with the edges: the region of a site is the region of its department (2a), and the pollutant of a `follows` edge is measured at both sites (2b). Violations are repaired on the vertices.
 
@@ -190,15 +197,15 @@ The analysis uses motifs (reciprocal and one-way edges, chains), PageRank on all
 
 ### Requirements
 
-- Docker Desktop with at least 8 GB of memory for its VM (Settings > Resources). Each script runs Spark with 4 GB.
+- Docker Desktop with at least 8 GB of memory for its VM: Settings > Resources on Mac; on Windows with WSL 2, add the lines `[wsl2]` and `memory=8GB` to `%UserProfile%\.wslconfig`, then run `wsl --shutdown` (by default WSL 2 gets half of the RAM). Each script runs Spark with 4 GB.
 - The Part 1 outputs in `data/processed/`: `stations_clean`, `openaq_clean` and `analysis_hourly` (Part 1 steps 1 and 2, up to `src/join.ipynb`), and `baseline/` (already in the repository).
-- Optional: the Part 2 outputs in `output/` (final run of Part 2), for section 7 of the analysis and figure 5.
+- The Part 2 outputs in `output/` (final run of Part 2), for section 7 of the analysis and figure 5, which answer the last part of the sub-question (Part 2 episodes). Without them, sections 1 to 6 and figures 1 to 4 still run.
 
 GraphFrames: nothing to install by hand. The `graph` service of `docker-compose.yml` uses the `jupyter/pyspark-notebook:spark-3.5.0` image and downloads `graphframes 0.8.3-spark3.5-s_2.12` from repos.spark-packages.org when it starts, so an internet connection is needed. The commands are the same on Mac, Linux and Windows.
 
 ### How to run
 
-Run the four commands in this order, one at a time:
+Run the four commands from the root of the repository, in this order, one at a time:
 
 ```bash
 # 1. Reference graph, lag 2 hours (about 1 minute) -> data/graph
@@ -214,21 +221,23 @@ docker compose run --rm graph src/graph_build.py --lag 3 --output data/graph_lag
 docker compose run --rm graph src/graph_analysis.py
 ```
 
-The durations were measured on a laptop with 8 GB for Docker; the first run also downloads the image (a few minutes). Steps 2 and 3 are only used by the sensitivity analysis (section 6 and figure 4). `src/graph_build.py` also accepts `--min-support` and `--min-lift`; `src/graph_analysis.py` accepts `--graph` (default `data/graph`) and `--part2` (default `output`).
+The durations were measured on a laptop with 8 GB for Docker; the first run also downloads the image (a few minutes). Each command first prints the Spark start-up messages (INFO lines); the results start at the line `Parameters:` (steps 1 to 3) or `=== Graph read from data/graph` (step 4). Step 4 overwrites the figures `figures/part3_*` of the repository. Steps 2 and 3 are only used by the sensitivity analysis (section 6 and figure 4). `src/graph_build.py` also accepts `--min-support` and `--min-lift`; `src/graph_analysis.py` accepts `--graph` (default `data/graph`) and `--part2` (default `output`).
 
 ### Expected results
 
-| Step | Expected |
-|---|---|
-| Rule 1 | 105 locations, 17 pairs violating the rule, 16 locations merged, 89 sites |
-| Candidate `follows` edges (lag 2) | 7,501, then 148 self-loops removed |
-| Weak edges | 3,909 removed, 3,444 `follows` edges kept (no2 2,010, pm10 879, pm25 555) |
-| Rule 2 | 2a: 0 violations; 2b: 19 violations repaired (one site modified) |
-| Graph | 107 vertices (89 sites, 18 departments), 3,533 edges (3,444 `follows`, 89 `in`); 76 sites in the `follows` graph, 13 isolated |
-| Lag 1 and lag 3 | 3,008 and 2,903 `follows` edges; rule 2b: 23 and 15 violations |
-| Motifs | 2,292 reciprocal and 1,152 one-way edges (66.6 % reciprocal) |
-| PageRank | top central: VITRY-SUR-SEINE, GENNEVILLIERS, Evreux Centre; top sentinel: RN6-MELUN, Montargis Les Cites |
-| Section 7 (with Part 2) | regional days: no2 3, pm10 3, pm25 8 |
+| Step | Line printed | Expected |
+|---|---|---|
+| Rule 1 (step 1) | `Vertices before (locations)`, `Pairs violating the rule`, `Merged vertices`, `Vertices after (sites)` | 105, 17, 16, 89 |
+| Candidate `follows` edges (step 1) | `Candidate follows edges (support >= 1, self-pairs included)`, `self-loops`, `Candidate follows edges written` | 7,501; 148 self-loops removed; 7,353 written to `data/graph/candidates` |
+| Weak edges (step 1) | `weak edges`, then the table of `follows` edges per pollutant | removed = 3,909, after = 3,533 (3,444 `follows` + 89 `in`); no2 2,010, pm10 879, pm25 555 |
+| Rule 2 (step 1) | `Rule 2a: violations found`, `Rule 2b: violations found` | 2a: 0; 2b: 19, repaired = 19, vertices modified = 1 |
+| Graph (step 1) | `Vertices by label`, `Edges by label and pollutant` | 18 departments, 76 sites with `in_follows_graph` true, 13 false; `in` 89 |
+| Lag 1 (step 2) | `weak edges`, `Rule 2b: violations found`, `Edges by label and pollutant` | after = 3,097; 23; `follows` no2 2,035, pm10 632, pm25 341 (3,008) |
+| Lag 3 (step 3) | `weak edges`, `Rule 2b: violations found`, `Edges by label and pollutant` | after = 2,992; 15; `follows` no2 1,615, pm10 784, pm25 504 (2,903) |
+| Graph read (step 4) | `Graph: vertices = ..., edges = ...` | 107 vertices, 3,533 edges |
+| Motifs (step 4) | first table of section 2, row `all` | 3,444 edges, 2,292 reciprocal, 1,152 one-way, 66.6 % |
+| PageRank (step 4) | `Top 10 central stations - all`, `Top 10 sentinel stations - all` | VITRY-SUR-SEINE, GENNEVILLIERS, Evreux Centre; RN6-MELUN, Montargis Les Cites |
+| Section 7 (step 4, with Part 2) | `Regional days` | no2 3, pm10 3, pm25 8 |
 
 ### Possible problems
 

@@ -324,7 +324,7 @@ distance_table = located.groupBy("pollutant", "distance_class").agg(
     .drop("kept_reciprocal") \
     .orderBy("pollutant", class_order[F.col("distance_class")]).cache()
 distance_table.show(30, truncate=False)
-located_rows = located.collect()
+located_rows = located.orderBy("pollutant", "src", "dst").collect()
 print("Spearman correlation between lift and distance (candidate edges):")
 for p in POLLUTANTS:
     print_spearman(p + ": lift vs distance", [r for r in located_rows if r["pollutant"] == p], "lift", "distance_km")
@@ -350,7 +350,7 @@ site_scores = score_tables[0]
 for table in score_tables[1:]:
     site_scores = site_scores.unionByName(table)
 site_scores = site_scores.cache()
-score_rows = site_scores.collect()
+score_rows = site_scores.orderBy("pollutant", "id").collect()
 
 print("Sites without an incoming one-way edge and smallest sentinel score:")
 for key in KEYS:
@@ -385,7 +385,7 @@ for key in KEYS:
         .show(10, truncate=False)
 
 all_rows = [r for r in score_rows if r["pollutant"] == "all"]
-names = {r["id"]: r for r in sites.collect()}
+names = {r["id"]: r for r in sites.orderBy("id").collect()}
 stations = [r["station"] for r in names.values()]
 
 
@@ -476,7 +476,7 @@ site_scores.join(follows_groups["all"].select("id", "group"), "id", "left") \
 saved_scores = spark.read.parquet(RESULTS + "/site_scores").cache()
 
 map_rows = sites.join(site_scores.filter(F.col("pollutant") == "all").select("id", "central_rank", "sentinel_rank"),
-                      "id", "left").collect()
+                      "id", "left").orderBy("id").collect()
 east = max(r["longitude"] for r in map_rows)
 lon_min = min(r["longitude"] for r in map_rows) - 0.25
 lon_max = east + 2.55
@@ -680,7 +680,7 @@ robust_table.coalesce(1).write.mode("overwrite").parquet(RESULTS + "/robust")
 print("Robust core: number of the %d settings (min-lift x lag) in which a site is in the top 10" % len(grid))
 for column, title in [("central_settings", "central"), ("sentinel_settings", "sentinel")]:
     print("Top 10 %s stations in at least 6 of the %d settings:" % (title, len(grid)))
-    robust_table.filter(F.col(column) >= 6).orderBy(F.desc(column), "station") \
+    robust_table.filter(F.col(column) >= 6).orderBy(F.desc(column), "station", "id") \
         .select("id", "station", "commune", "region", column).show(20, truncate=False)
 
 fig, axes = plt.subplots(2, 2, figsize=(7.2, 5.0))
@@ -758,7 +758,7 @@ if os.path.exists(args.part2 + "/windows") and os.path.exists(args.part2 + "/cle
         .select("id", "pollutant", "central_rank", "sentinel_rank") \
         .join(episode_counts, ["id", "pollutant"]) \
         .join(mean_rank, ["id", "pollutant"], "left").cache()
-    link_rows = link.collect()
+    link_rows = link.orderBy("pollutant", "id").collect()
 
     print("Ranked sites per pollutant: a site is ranked on a regional day only if it has an episode window that day;")
     print("stream_sites = sites of the stream with a Part 1 baseline, graph_sites = those also in the follows graph.")
