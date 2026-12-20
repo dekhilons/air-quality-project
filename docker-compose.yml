@@ -59,3 +59,12 @@ services:
         condition: service_completed_successfully
     command: spark-submit --driver-memory 4g --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0 src/streaming.py
 
+  graph:
+    image: jupyter/pyspark-notebook:spark-3.5.0
+    working_dir: /home/jovyan/work
+    volumes:
+      - .:/home/jovyan/work
+    ports:
+      - "127.0.0.1:8889:8888"  # Jupyter -> http://localhost:8889/lab
+      - "127.0.0.1:4041:4040"  # Spark UI -> http://localhost:4041
+    command: start-notebook.sh --NotebookApp.token=''

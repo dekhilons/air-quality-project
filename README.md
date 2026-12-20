@@ -155,3 +155,68 @@ docker compose run --rm --no-deps streaming spark-submit src/compare_runs.py out
 | `src/streaming.py` | Cleans the stream, detects high hours and episode windows |
 | `src/compare_runs.py` | Compares two runs (restart experiment) |
 | `src/streaming_analysis.ipynb` | Analysis and figures (`figures/part2_*`) |
+
+## Part 3 - Variety (GraphFrames)
+
+**Sub-question:** Do some monitoring stations have their pollution episodes before the others ("sentinel" stations), and which groups of stations share their episodes?
+
+### The graph
+
+Vertices are the monitoring stations. There are two kinds of edges, stored in the column `label`:
+
+| Label | Meaning | Directed | Algorithm |
+|---|---|---|---|
+| `leads` | episodes start at A, then at B within 6 hours, clearly more often than the other way round | yes | PageRank |
+| `shares` | for one pollutant, A and B have at least half of their episode days in common | no | label propagation |
+
+The graph uses the episodes of 2018-2025 without 2020: October-November for NO2, PM10 and PM2.5 (as in Part 2), June-August for O3. The results are checked on 2026: the episodes of the stream (Part 2), and O3 from Part 1.
+
+### Data
+
+Everything needed is in the repository, so Parts 1 and 2 do not have to be run again:
+
+- `graph_input/` (about 6 MB): the Part 1 and Part 2 results that the graph uses.
+- `baseline/`: the 90th percentiles of Part 2.
+
+### How to run
+
+Requirements: Docker Desktop, with about 6 GB of memory. GraphFrames needs no installation: Spark downloads it when a notebook starts (`graphframes:graphframes:0.8.4-spark3.5-s_2.12`), so an internet connection is needed.
+
+```bash
+# 1. Start the service (Jupyter: http://localhost:8889/lab)
+docker compose up -d graph
+
+# 2. Build the raw vertices and edges -> graph_output/
+docker compose exec graph spark-submit --driver-memory 4g src/build_graph.py
+```
+
+3. Open http://localhost:8889/lab and run, in this order, with the kernel "Python 3 (ipykernel)":
+   - `src/graph_cleaning.ipynb`
+   - `src/graph_analysis.ipynb`
+
+   Shut down the kernel of the first notebook before running the second one, to free its memory.
+
+To run both notebooks without opening Jupyter:
+
+```bash
+docker compose exec graph start.sh jupyter nbconvert --to notebook --execute --inplace src/graph_cleaning.ipynb
+docker compose exec graph start.sh jupyter nbconvert --to notebook --execute --inplace src/graph_analysis.ipynb
+```
+
+Stop the service with `docker compose stop graph`.
+
+Only if the results of Parts 1 or 2 change, build `graph_input/` again (needs `data/processed/` and `output/`):
+
+```bash
+docker compose exec graph spark-submit --driver-memory 4g src/make_graph_input.py
+```
+
+### Files
+
+| File | Role |
+|---|---|
+| `src/make_graph_input.py` | Copies the Part 1 and Part 2 results needed by the graph into `graph_input/` |
+| `src/build_graph.py` | Finds the past episodes and builds the raw vertices and edges |
+| `src/graph_cleaning.ipynb` | Data quality rules (graph entity dependencies), repairs and structural cleaning |
+| `src/graph_analysis.ipynb` | Degrees, motifs, PageRank, label propagation, sensitivity, check on 2026 (`figures/part3_*`) |
+| `src/graph_utils.py` | Functions used by both notebooks |
