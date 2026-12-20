@@ -18,3 +18,5 @@ data/stream_output*/
 data/stream_sample/
 spark-warehouse/
 java_opts.txt
+data/graph/
+data/graph_lag*/
