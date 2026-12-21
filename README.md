@@ -171,6 +171,38 @@ Vertices are the monitoring stations. There are two kinds of edges, stored in th
 
 The graph uses the episodes of 2018-2025 without 2020: October-November for NO2, PM10 and PM2.5 (as in Part 2), June-August for O3. The results are checked on 2026: the episodes of the stream (Part 2), and O3 from Part 1.
 
+### Where the attributes come from
+
+| Vertex attribute | Source |
+|---|---|
+| `id` | OpenAQ `location_id` (Part 1, `stations_clean`). After the merge: the smallest identifier of the place |
+| `site_id` | Part 1, rule S4 of `cleaning.ipynb`. Equal to `id` after the merge |
+| `station`, `latitude`, `longitude` | OpenAQ (Part 1). After the merge: those of the most recent identifier |
+| `commune` | API Géo, from the coordinates (`scripts/get_departments.py`) |
+| `region` | Part 1, from the department given by API Géo |
+
+| Edge attribute | Label | Source |
+|---|---|---|
+| `src`, `dst` | both | Station identifiers |
+| `weight` | `leads` | Number of times an episode started at `src`, then at `dst` 1 to 6 hours later |
+| `reverse` | `leads` | Number of times `dst` was first |
+| `z` | `leads` | `(weight - reverse) / sqrt(weight + reverse)` |
+| `no2`, `pm10`, `pm25`, `o3` | `leads` | `weight` split by pollutant |
+| `parameter` | `shares` | Pollutant of the edge |
+| `shared`, `either` | `shares` | Days when both stations, or at least one of them, had an episode starting |
+| `overlap` | `shares` | `shared / either` |
+
+Episodes come from the hourly values of Part 1 (`openaq_clean`) with the rule of Part 2: at least 4 hours in 6 above the 90th percentile of the station. No new dataset is used, so the licences are those of Part 1.
+
+### Size: one machine or a cluster?
+
+| | Vertices | Edges |
+|---|---|---|
+| Raw graph (one edge per record) | 105 | 228,694 (127,558 `leads`, 101,136 `shares`) |
+| Clean graph | 79 | 569 (270 `leads`, 299 `shares`) |
+
+The clean graph is small: it fits in the memory of one machine, and a single-machine library would be enough for the algorithms (scale-up). Spark is useful before that, to find the episodes in the 8.5 million hourly rows of Part 1. The number of possible edges grows with the square of the number of stations, so a graph of all the stations of OpenAQ could need a cluster (scale-out).
+
 ### Data
 
 Everything needed is in the repository, so Parts 1 and 2 do not have to be run again:
@@ -196,12 +228,6 @@ docker compose exec graph spark-submit --driver-memory 4g src/build_graph.py
 
    Shut down the kernel of the first notebook before running the second one, to free its memory.
 
-To run both notebooks without opening Jupyter:
-
-```bash
-docker compose exec graph start.sh jupyter nbconvert --to notebook --execute --inplace src/graph_cleaning.ipynb
-docker compose exec graph start.sh jupyter nbconvert --to notebook --execute --inplace src/graph_analysis.ipynb
-```
 
 Stop the service with `docker compose stop graph`.
 
