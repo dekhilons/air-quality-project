@@ -155,3 +155,94 @@ docker compose run --rm --no-deps streaming spark-submit src/compare_runs.py out
 | `src/streaming.py` | Cleans the stream, detects high hours and episode windows |
 | `src/compare_runs.py` | Compares two runs (restart experiment) |
 | `src/streaming_analysis.ipynb` | Analysis and figures (`figures/part2_*`) |
+
+## Part 3 - Variety (GraphFrames)
+
+**Sub-question:** Do some monitoring stations have their pollution episodes before the others ("sentinel" stations), and which groups of stations share their episodes?
+
+### The graph
+
+Vertices are the monitoring stations. There are two kinds of edges, stored in the column `label`:
+
+| Label | Meaning | Directed | Algorithm |
+|---|---|---|---|
+| `leads` | episodes start at A, then at B within 6 hours, clearly more often than the other way round | yes | PageRank |
+| `shares` | for one pollutant, A and B have at least half of their episode days in common | no | label propagation |
+
+The graph uses the episodes of 2018-2025 without 2020: October-November for NO2, PM10 and PM2.5 (as in Part 2), June-August for O3. The results are checked on 2026: the episodes of the stream (Part 2), and O3 from Part 1.
+
+### Where the attributes come from
+
+| Vertex attribute | Source |
+|---|---|
+| `id` | OpenAQ `location_id` (Part 1, `stations_clean`). After the merge: the smallest identifier of the place |
+| `site_id` | Part 1, rule S4 of `cleaning.ipynb`. Equal to `id` after the merge |
+| `station`, `latitude`, `longitude` | OpenAQ (Part 1). After the merge: those of the most recent identifier |
+| `commune` | API Géo, from the coordinates (`scripts/get_departments.py`) |
+| `region` | Part 1, from the department given by API Géo |
+
+| Edge attribute | Label | Source |
+|---|---|---|
+| `src`, `dst` | both | Station identifiers |
+| `weight` | `leads` | Number of times an episode started at `src`, then at `dst` 1 to 6 hours later |
+| `reverse` | `leads` | Number of times `dst` was first |
+| `z` | `leads` | `(weight - reverse) / sqrt(weight + reverse)` |
+| `no2`, `pm10`, `pm25`, `o3` | `leads` | `weight` split by pollutant |
+| `parameter` | `shares` | Pollutant of the edge |
+| `shared`, `either` | `shares` | Days when both stations, or at least one of them, had an episode starting |
+| `overlap` | `shares` | `shared / either` |
+
+Episodes come from the hourly values of Part 1 (`openaq_clean`) with the rule of Part 2: at least 4 hours in 6 above the 90th percentile of the station. No new dataset is used, so the licences are those of Part 1.
+
+### Size: one machine or a cluster?
+
+| | Vertices | Edges |
+|---|---|---|
+| Raw graph (one edge per record) | 105 | 228,694 (127,558 `leads`, 101,136 `shares`) |
+| Clean graph | 79 | 569 (270 `leads`, 299 `shares`) |
+
+The clean graph is small: it fits in the memory of one machine, and a single-machine library would be enough for the algorithms (scale-up). Spark is useful before that, to find the episodes in the 8.5 million hourly rows of Part 1. The number of possible edges grows with the square of the number of stations, so a graph of all the stations of OpenAQ could need a cluster (scale-out).
+
+### Data
+
+Everything needed is in the repository, so Parts 1 and 2 do not have to be run again:
+
+- `graph_input/` (about 6 MB): the Part 1 and Part 2 results that the graph uses.
+- `baseline/`: the 90th percentiles of Part 2.
+
+### How to run
+
+Requirements: Docker Desktop, with about 6 GB of memory. GraphFrames needs no installation: Spark downloads it when a notebook starts (`graphframes:graphframes:0.8.4-spark3.5-s_2.12`), so an internet connection is needed.
+
+```bash
+# 1. Start the service (Jupyter: http://localhost:8889/lab)
+docker compose up -d graph
+
+# 2. Build the raw vertices and edges -> graph_output/
+docker compose exec graph spark-submit --driver-memory 4g src/build_graph.py
+```
+
+3. Open http://localhost:8889/lab and run, in this order, with the kernel "Python 3 (ipykernel)":
+   - `src/graph_cleaning.ipynb`
+   - `src/graph_analysis.ipynb`
+
+   Shut down the kernel of the first notebook before running the second one, to free its memory.
+
+
+Stop the service with `docker compose stop graph`.
+
+Only if the results of Parts 1 or 2 change, build `graph_input/` again (needs `data/processed/` and `output/`):
+
+```bash
+docker compose exec graph spark-submit --driver-memory 4g src/make_graph_input.py
+```
+
+### Files
+
+| File | Role |
+|---|---|
+| `src/make_graph_input.py` | Copies the Part 1 and Part 2 results needed by the graph into `graph_input/` |
+| `src/build_graph.py` | Finds the past episodes and builds the raw vertices and edges |
+| `src/graph_cleaning.ipynb` | Data quality rules (graph entity dependencies), repairs and structural cleaning |
+| `src/graph_analysis.ipynb` | Degrees, motifs, PageRank, label propagation, sensitivity, check on 2026 (`figures/part3_*`) |
+| `src/graph_utils.py` | Functions used by both notebooks |
